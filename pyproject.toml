@@ -9,6 +9,7 @@ dependencies = [
   "httpx",
   "beautifulsoup4",
   "lxml",
+  "google-auth[requests]",
 ]
 authors = [
   { name="Jérémy Albrecht"},

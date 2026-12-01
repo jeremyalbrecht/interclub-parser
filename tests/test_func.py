@@ -28,6 +28,9 @@ STRAPI_TEAMS = fixture_json("strapi_teams.json")
 
 COMPETITION_URL = "https://icbad.ffbad.org/competition/9000003"
 
+# Tests of the standings pipeline run without Sheets config.
+SHEETS_SKIPPED = {"skipped": "GOOGLE_SHEET_ID / GOOGLE_SA not configured"}
+
 
 def make_updater(**kwargs):
     updater = InterclubUpdate(**kwargs)
@@ -292,7 +295,7 @@ async def test_run_fetches_each_team_competition_url_directly_and_puts_once():
 
     assert result == {
         "updated": ["Comité 00 D1", "Comité 00 D2"], "skipped": [], "failed": [],
-        "dispatched": True,
+        "dispatched": True, "sheets": SHEETS_SKIPPED,
     }
     # No season-switch call — competition URLs are read straight from Strapi.
     assert [c["url"] for c in client.get_calls] == [
@@ -376,6 +379,7 @@ async def test_run_skips_a_team_with_no_competition_url_set():
 
     assert result == {
         "updated": [], "skipped": ["Comité 00 D1"], "failed": [], "dispatched": False,
+        "sheets": SHEETS_SKIPPED,
     }
     assert client.put_calls == []
     assert client.post_calls == []
@@ -405,7 +409,7 @@ async def test_run_records_a_team_as_failed_without_aborting_the_others():
 
     assert result == {
         "updated": ["Comité 00 D2"], "skipped": [], "failed": ["Comité 00 D1"],
-        "dispatched": True,
+        "dispatched": True, "sheets": SHEETS_SKIPPED,
     }
     assert len(client.put_calls) == 1
 
@@ -418,6 +422,7 @@ async def test_run_makes_no_put_or_dispatch_when_nothing_was_updated():
 
     result = await updater._run()
 
-    assert result == {"updated": [], "skipped": [], "failed": [], "dispatched": False}
+    assert result == {"updated": [], "skipped": [], "failed": [], "dispatched": False,
+                      "sheets": SHEETS_SKIPPED}
     assert client.put_calls == []
     assert client.post_calls == []

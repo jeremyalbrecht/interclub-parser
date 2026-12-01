@@ -38,8 +38,20 @@ still included in the single PUT. Likewise, a failed dispatch (bad token,
 GitHub API down) is logged and reported but doesn't fail the request —
 Strapi was already updated by that point, which is the part that matters.
 
+6. **Sync the carpool sheet** — independently of the standings, the club's
+   page `icbad.ffbad.org/instance/CSJBAD57` gives every team the club engages
+   (departmental and regional). Each team page gives its players (licence,
+   name) and fixtures (date, venue). They are written to the club spreadsheet
+   for augny-cashier's carpool claims: `IC Rencontres` and `IC Joueurs` are
+   rewritten each run; `IC Lieux` only gets **new** venues appended, with
+   road distance and toll price from Augny's gym computed by Google Routes
+   (outbound and return). Existing venue rows are never rewritten — the
+   treasurer may have corrected them. The sync refuses a spreadsheet whose
+   title isn't the current season's (`26/27`), and leaves the sheet untouched
+   if any team page fails.
+
 The response body is a JSON summary:
-`{"updated": [...], "skipped": [...], "failed": [...], "dispatched": bool}`,
+`{"updated": [...], "skipped": [...], "failed": [...], "dispatched": bool, "sheets": {...}}`,
 one `icbad_id` per major team in whichever bucket applies.
 
 ## Environment variables
@@ -51,6 +63,9 @@ Read in `start(cfg)`; configured via `func.yaml` `run.envs`.
 | `API_URL` | yes | Strapi `vie-du-club` entry endpoint |
 | `API_TOKEN` | yes | Strapi API bearer token |
 | `GITHUB_DISPATCH_TOKEN` | yes | GitHub PAT with `actions: write` on `jeremyalbrecht/csjbad`, used to dispatch the site rebuild |
+| `GOOGLE_SHEET_ID` | no | The club's current-season spreadsheet (« Dettes adhérents 26/27 »). Without it (or `GOOGLE_SA`) the carpool sheet sync is skipped. |
+| `GOOGLE_SA` | no | Base64 service-account JSON — the same value as augny-cashier's `NUXT_SA` |
+| `GOOGLE_MAPS_API_KEY` | no | Google Routes API key (`terraform output -raw routes_api_key` in augny-cashier/infra). Without it, new venues are reported and retried next run. |
 
 At runtime the secret values are injected as plain environment variables at
 `func deploy` / CI time (see `.github/workflows/image-build.yml`).

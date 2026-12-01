@@ -14,14 +14,18 @@ build:
   builder: pack
 run:
   envs:
-  - name: BASE_URL
-    value: '{{ env:BASE_URL }}'
   - name: API_URL
-    value: '{{ env:API_URL }}'
+    value: '{{ configMap:interclub-parser-config:API_URL }}'
   - name: API_TOKEN
-    value: '{{ env:API_TOKEN }}'
+    value: '{{ secret:interclub-parser-secret:API_TOKEN }}'
   - name: GITHUB_DISPATCH_TOKEN
-    value: '{{ env:GITHUB_DISPATCH_TOKEN }}'
+    value: '{{ secret:interclub-parser-secret:GITHUB_DISPATCH_TOKEN }}'
+  - name: GOOGLE_SHEET_ID
+    value: '{{ configMap:interclub-parser-config:GOOGLE_SHEET_ID }}'
+  - name: GOOGLE_SA
+    value: '{{ secret:interclub-parser-secret:GOOGLE_SA }}'
+  - name: GOOGLE_MAPS_API_KEY
+    value: '{{ secret:interclub-parser-secret:GOOGLE_MAPS_API_KEY }}'
 deploy:
   namespace: augny-badminton
   image: docker.io/jeremyalbrecht/interclub-parser:latest

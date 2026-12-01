@@ -30,10 +30,27 @@ Notes on the two systems this glues together:
 import json
 import logging
 from dataclasses import dataclass
+from datetime import date
 from typing import List
 
 import httpx
 from bs4 import BeautifulSoup
+
+from function.club import (
+    FIXTURE_HEADERS,
+    FIXTURES_TAB,
+    PLAYER_HEADERS,
+    PLAYERS_TAB,
+    VENUE_HEADERS,
+    VENUES_TAB,
+    fixture_rows,
+    new_venues,
+    parse_club_teams,
+    parse_team_page,
+    player_rows,
+    season_start_year,
+)
+from function.google_apis import Sheets, compute_route, service_account_token_async, toll_km
 
 STRAPI_POPULATE_PARAMS = {
     "populate[0]": "teams",
@@ -42,6 +59,12 @@ STRAPI_POPULATE_PARAMS = {
     "populate[3]": "teams.season",
     "populate[4]": "teams.images",
 }
+
+# The club's own icbad page lists every division it plays in; its team codes
+# all start with this prefix. Distances are measured from the club's gym.
+CLUB_URL = "https://icbad.ffbad.org/instance/CSJBAD57"
+CLUB_CODE = "57-CSJBAD-"
+CLUB_GYM_ADDRESS = "Salle Jean Dziedzic, 57685 Augny, France"
 
 GITHUB_DISPATCH_REPO = "jeremyalbrecht/csjbad"
 GITHUB_DISPATCH_WORKFLOW = "azure-augny-badminton-fr.yml"
@@ -188,11 +211,16 @@ class InterclubUpdate:
 
     _initialized = False
 
-    def __init__(self, *, client_factory=None):
+    def __init__(self, *, client_factory=None, token_provider=None, today=None):
         # Outbound HTTP arrives as a factory so tests never touch the network.
         self._client_factory = client_factory or (
             lambda: httpx.AsyncClient(follow_redirects=True, timeout=60.0)
         )
+        # Google service-account token, and the date deciding the season —
+        # both injectable for the same reason.
+        self._token_provider = token_provider or service_account_token_async
+        self._today = today or date.today
+        self.sheet_id = self.sa = self.maps_key = None
 
     # -- Knative lifecycle ---------------------------------------------
 
@@ -200,6 +228,11 @@ class InterclubUpdate:
         self.api_url = cfg["API_URL"]
         self.api_token = cfg["API_TOKEN"]
         self.github_dispatch_token = cfg["GITHUB_DISPATCH_TOKEN"]
+        # Optional: without them the carpool sheet sync is skipped, the
+        # standings still run.
+        self.sheet_id = cfg.get("GOOGLE_SHEET_ID")
+        self.sa = cfg.get("GOOGLE_SA")
+        self.maps_key = cfg.get("GOOGLE_MAPS_API_KEY")
         self._initialized = True
         logging.info("Interclub Update started for %s", self.api_url)
 
@@ -267,10 +300,104 @@ class InterclubUpdate:
                 await self._push_teams(client, strip_ids(working))
                 dispatched = await self._dispatch_rebuild(client)
 
+            # Independent of the standings: a failure here is reported, never
+            # raised — same stance as the rebuild dispatch.
+            try:
+                sheets = await self._sync_sheet(client)
+            except Exception as e:
+                logging.exception("Failed to sync the interclub sheet")
+                sheets = {"error": str(e)}
+
             return {"updated": updated, "skipped": skipped, "failed": failed,
-                     "dispatched": dispatched}
+                     "dispatched": dispatched, "sheets": sheets}
         finally:
             await client.aclose()
+
+    async def _sync_sheet(self, client):
+        """Writes the club's teams, players and fixtures to the members' app
+        spreadsheet (augny-cashier's carpool claims read them).
+
+        ``IC Rencontres`` and ``IC Joueurs`` are machine-owned and fully
+        rewritten. ``IC Lieux`` only ever gets NEW venues appended, with their
+        road distance from Google Routes and the km on toll roads from IGN
+        (the price is the treasurer's to type) — existing rows may
+        hold the treasurer's corrections and are never touched. A venue whose
+        route fails is not appended, so the next run retries it.
+        """
+        if not (self.sheet_id and self.sa):
+            return {"skipped": "GOOGLE_SHEET_ID / GOOGLE_SA not configured"}
+
+        start = season_start_year(self._today())
+        teams = parse_club_teams(await self._fetch_page(client, CLUB_URL), CLUB_CODE)
+        if not teams:
+            raise ValueError(f"No {CLUB_CODE}* team found on {CLUB_URL}")
+
+        fixtures, players, failed = [FIXTURE_HEADERS], [PLAYER_HEADERS], []
+        for team in teams:
+            try:
+                team_players, team_fixtures = parse_team_page(
+                    await self._fetch_page(client, team.url), team.code, start)
+            except Exception:
+                logging.exception("Failed to fetch/parse team %s", team.url)
+                failed.append(team.label)
+                continue
+            fixtures += fixture_rows(team, team_fixtures, start)
+            players += player_rows(team, team_players)
+        # A partial rewrite would make a team's matchdays vanish from the claim
+        # form; keeping last run's data is the better failure.
+        if failed:
+            return {"error": "team pages failed, sheet left unchanged", "failed": failed}
+
+        sheets = Sheets(client, self.sheet_id, await self._token_provider(self.sa))
+        title, tabs = await sheets.metadata()
+        season = f"{start % 100:02d}/{(start + 1) % 100:02d}"
+        if season not in title:
+            # Each season has its own spreadsheet: never write into last year's.
+            raise ValueError(f"Spreadsheet « {title} » is not the {season} one")
+        missing = [t for t in (FIXTURES_TAB, PLAYERS_TAB, VENUES_TAB) if t not in tabs]
+        if missing:
+            await sheets.add_tabs(missing)
+
+        await sheets.replace(FIXTURES_TAB, fixtures)
+        await sheets.replace(PLAYERS_TAB, players)
+
+        known = [] if VENUES_TAB in missing else await sheets.column(VENUES_TAB)
+        added, venue_errors = [], []
+        rows = [] if known else [VENUE_HEADERS]
+        for venue in new_venues(fixtures[1:], known[1:]):
+            if not self.maps_key:
+                venue_errors.append({"venue": venue, "error": "GOOGLE_MAPS_API_KEY not configured"})
+                continue
+            try:
+                where = f"{venue}, France"
+                km_out, start_pt, end_pt = await compute_route(client, self.maps_key, CLUB_GYM_ADDRESS, where)
+                km_back, _, _ = await compute_route(client, self.maps_key, where, CLUB_GYM_ADDRESS)
+            except Exception as e:
+                logging.exception("Route failed for %s", venue)
+                venue_errors.append({"venue": venue, "error": str(e)})
+                continue
+            # Google does not price French tolls: detect them through IGN and
+            # leave the price to the treasurer (« Péage A/R »). An unchecked
+            # venue is left blank too, which the app treats as « à renseigner ».
+            try:
+                tolled = await toll_km(client, start_pt, end_pt) if km_out else 0.0
+                note = "Autoroute à péage : renseigner « Péage A/R »" if tolled else ""
+            except Exception as e:
+                logging.exception("IGN toll check failed for %s", venue)
+                tolled, note = "", f"Péage non vérifié ({e}) : renseigner « Péage A/R », 0 si aucun"
+            lat_lng = ",".join(reversed(end_pt.split(","))) if end_pt else ""
+            rows.append([venue, lat_lng, km_out, km_back, tolled, "", "", note])
+            added.append(venue)
+        if len(rows) > (0 if known else 1):
+            await sheets.append(VENUES_TAB, rows)
+
+        return {
+            "teams": [t.label for t in teams],
+            "fixtures": len(fixtures) - 1,
+            "players": len(players) - 1,
+            "venues_added": added,
+            "venue_errors": venue_errors,
+        }
 
     # -- network I/O — thin, single-purpose, easy to fake in tests ------
 

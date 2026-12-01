@@ -60,14 +60,14 @@ class FakeClient:
             raise AssertionError(f"Unexpected GET call to {url} params={params}")
         return self.get_responses.pop(0)
 
-    async def put(self, url, json=None, headers=None):
-        self.put_calls.append({"url": url, "json": json, "headers": headers})
+    async def put(self, url, json=None, headers=None, params=None):
+        self.put_calls.append({"url": url, "json": json, "headers": headers, "params": params})
         if not self.put_responses:
             raise AssertionError(f"Unexpected PUT call to {url}")
         return self.put_responses.pop(0)
 
-    async def post(self, url, json=None, headers=None):
-        self.post_calls.append({"url": url, "json": json, "headers": headers})
+    async def post(self, url, json=None, headers=None, params=None):
+        self.post_calls.append({"url": url, "json": json, "headers": headers, "params": params})
         if not self.post_responses:
             raise AssertionError(f"Unexpected POST call to {url}")
         return self.post_responses.pop(0)
