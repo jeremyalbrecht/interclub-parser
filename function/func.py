@@ -39,6 +39,10 @@ from bs4 import BeautifulSoup
 from function.club import (
     FIXTURE_HEADERS,
     FIXTURES_TAB,
+    LINEUP_HEADERS,
+    LINEUPS_TAB,
+    lineup_rows,
+    parse_lineup,
     PLAYER_HEADERS,
     PLAYERS_TAB,
     VENUE_HEADERS,
@@ -332,17 +336,25 @@ class InterclubUpdate:
         if not teams:
             raise ValueError(f"No {CLUB_CODE}* team found on {CLUB_URL}")
 
-        fixtures, players, failed = [FIXTURE_HEADERS], [PLAYER_HEADERS], []
+        fixtures, players, lineups, failed = [FIXTURE_HEADERS], [PLAYER_HEADERS], [LINEUP_HEADERS], []
+        today = self._today().isoformat()
         for team in teams:
             try:
                 team_players, team_fixtures = parse_team_page(
                     await self._fetch_page(client, team.url), team.code, start)
+                # Match sheets of fixtures already played: who was there.
+                team_lineups = []
+                for f in team_fixtures:
+                    if f.sheet_url and f.date and f.date <= today:
+                        licences = parse_lineup(await self._fetch_page(client, f.sheet_url))
+                        team_lineups += lineup_rows(team, f, licences, team_players)
             except Exception:
                 logging.exception("Failed to fetch/parse team %s", team.url)
                 failed.append(team.label)
                 continue
             fixtures += fixture_rows(team, team_fixtures, start)
             players += player_rows(team, team_players)
+            lineups += team_lineups
         # A partial rewrite would make a team's matchdays vanish from the claim
         # form; keeping last run's data is the better failure.
         if failed:
@@ -354,12 +366,13 @@ class InterclubUpdate:
         if season not in title:
             # Each season has its own spreadsheet: never write into last year's.
             raise ValueError(f"Spreadsheet « {title} » is not the {season} one")
-        missing = [t for t in (FIXTURES_TAB, PLAYERS_TAB, VENUES_TAB) if t not in tabs]
+        missing = [t for t in (FIXTURES_TAB, PLAYERS_TAB, LINEUPS_TAB, VENUES_TAB) if t not in tabs]
         if missing:
             await sheets.add_tabs(missing)
 
         await sheets.replace(FIXTURES_TAB, fixtures)
         await sheets.replace(PLAYERS_TAB, players)
+        await sheets.replace(LINEUPS_TAB, lineups)
 
         known = [] if VENUES_TAB in missing else await sheets.column(VENUES_TAB)
         added, venue_errors = [], []
@@ -395,6 +408,7 @@ class InterclubUpdate:
             "teams": [t.label for t in teams],
             "fixtures": len(fixtures) - 1,
             "players": len(players) - 1,
+            "lineup_rows": len(lineups) - 1,
             "venues_added": added,
             "venue_errors": venue_errors,
         }

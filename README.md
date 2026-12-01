@@ -42,8 +42,9 @@ Strapi was already updated by that point, which is the part that matters.
    page `icbad.ffbad.org/instance/CSJBAD57` gives every team the club engages
    (departmental and regional). Each team page gives its players (licence,
    name) and fixtures (date, venue). They are written to the club spreadsheet
-   for augny-cashier's carpool claims: `IC Rencontres` and `IC Joueurs` are
-   rewritten each run; `IC Lieux` only gets **new** venues appended, with
+   for augny-cashier's carpool claims: `IC Rencontres`, `IC Joueurs` (with
+   `Sexe`) and `IC Compositions` (who played each fixture, from its match
+   sheet) are rewritten each run; `IC Lieux` only gets **new** venues appended, with
    road distance and toll price from Augny's gym computed by Google Routes
    (outbound and return). Existing venue rows are never rewritten — the
    treasurer may have corrected them. The sync refuses a spreadsheet whose

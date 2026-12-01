@@ -40,6 +40,7 @@ class ClubTeam:
 class Player:
     licence: str
     name: str
+    sex: str = ""  # "F" / "H" from the row's icon, "" when absent
 
 
 @dataclass
@@ -49,6 +50,7 @@ class Fixture:
     time: str
     venue: str
     opponent: str
+    sheet_url: str = ""  # /rencontre/<id>, the match sheet with the lineup
 
 
 def _text(node) -> str:
@@ -137,7 +139,10 @@ def parse_team_page(html: str, team_code: str, start_year: int):
         licence = _text(cells[1])
         if not licence.isdigit():
             licence = link["href"].rstrip("/").rsplit("/", 1)[-1]
-        players.append(Player(licence=licence, name=_text(link)))
+        icon = tr.find("i", class_=re.compile(r"fa-(fe)?male"))
+        classes = " ".join(icon.get("class", [])) if icon else ""
+        sex = "F" if "fa-female" in classes else "H" if "fa-male" in classes else ""
+        players.append(Player(licence=licence, name=_text(link), sex=sex))
 
     fixtures: List[Fixture] = []
     table = _table_after(soup, "Rencontres")
@@ -155,6 +160,7 @@ def parse_team_page(html: str, team_code: str, start_year: int):
                 time=time,
                 venue=_text(cells[2]),
                 opponent=others[0] if others else sides[-1],
+                sheet_url=(cells[1].find("a", href=re.compile(r"/rencontre/\d+")) or {}).get("href", ""),
             )
         )
     return players, fixtures
@@ -170,7 +176,11 @@ PLAYERS_TAB = "IC Joueurs"
 VENUES_TAB = "IC Lieux"
 
 FIXTURE_HEADERS = ["Saison", "Équipe", "Division", "URL", "Journée", "Date", "Heure", "Lieu", "Adversaire"]
-PLAYER_HEADERS = ["Équipe", "Licence", "Nom"]
+PLAYER_HEADERS = ["Équipe", "Licence", "Nom", "Sexe"]
+# Who actually played a fixture, from its match sheet: the carpool form only
+# offers these players for that day.
+LINEUPS_TAB = "IC Compositions"
+LINEUP_HEADERS = ["Équipe", "Date", "Journée", "Licence"]
 # « Km retenu A/R » and « Péage A/R » are the treasurer's: the parser leaves
 # them blank, and the app prefers them when filled.
 VENUE_HEADERS = [
@@ -192,7 +202,20 @@ def fixture_rows(team: ClubTeam, fixtures: List[Fixture], start_year: int) -> Li
 
 
 def player_rows(team: ClubTeam, players: List[Player]) -> List[list]:
-    return [[team.label, p.licence, p.name] for p in players]
+    return [[team.label, p.licence, p.name, p.sex] for p in players]
+
+
+def parse_lineup(html: str) -> List[str]:
+    """Every licence on a match sheet (/rencontre/<id>), both teams. The caller
+    keeps the ones on its own roster; a player link is the only reliable cue,
+    the sheet lays sides out in nested tables."""
+    found = re.findall(r"/joueur/(\d+)", html)
+    return list(dict.fromkeys(found))
+
+
+def lineup_rows(team: ClubTeam, fixture: Fixture, licences: List[str], roster: List[Player]) -> List[list]:
+    own = {p.licence for p in roster}
+    return [[team.label, fixture.date or "", fixture.round, l] for l in licences if l in own]
 
 
 def normalise_venue(name: str) -> str:

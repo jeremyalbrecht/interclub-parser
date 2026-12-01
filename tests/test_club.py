@@ -12,6 +12,8 @@ import pytest
 from conftest import FakeClient, FakeResponse, fixture_text
 from function.club import (
     VENUE_HEADERS,
+    lineup_rows,
+    parse_lineup,
     ClubTeam,
     division_name,
     fixture_date,
@@ -26,6 +28,14 @@ from function.google_apis import parse_ign_toll_km, parse_route
 
 CLUB = fixture_text("club.html")
 TEAM = fixture_text("equipe.html")
+SHEET = fixture_text("rencontre.html")
+# The fixture team page has 6 fixtures played by 2026-12-01 (J1–J6): each
+# one's match sheet is fetched right after the team page.
+PLAYED = 6
+
+
+def team_pages():
+    return [FakeResponse(text=TEAM)] + [FakeResponse(text=SHEET)] * PLAYED
 
 
 def test_lists_only_the_clubs_own_teams_with_their_division():
@@ -58,6 +68,8 @@ def test_team_page_gives_players_and_fixtures():
     assert len(players) == 13
     assert players[0].licence == "90000001"
     assert players[0].name == "JoueurA TEST"
+    assert [p.sex for p in players].count("F") == 6 and players[3].sex == "H"
+    assert fixtures[2].sheet_url == "https://icbad.ffbad.org/rencontre/784015"
     assert len(fixtures) == 10
     j3 = fixtures[2]
     assert (j3.round, j3.date, j3.time) == ("J3", "2026-11-08", "10:00")
@@ -65,6 +77,17 @@ def test_team_page_gives_players_and_fixtures():
     # Augny was the away side here: the opponent is the home team.
     assert j3.opponent == "Badminton Club de Sarrebourg (57-BCS-1)"
     assert fixtures[0].opponent == "Sarreguemines Badminton Club (57-SBC-1)"
+
+
+def test_lineup_keeps_only_the_teams_own_players_once():
+    players, fixtures = parse_team_page(TEAM, "57-CSJBAD-2", 2026)
+    team = ClubTeam(url="u", code="57-CSJBAD-2", division="D1")
+    rows = lineup_rows(team, fixtures[2], parse_lineup(SHEET), players)
+    assert rows == [
+        ["D1 (57-CSJBAD-2)", "2026-11-08", "J3", "90000004"],
+        ["D1 (57-CSJBAD-2)", "2026-11-08", "J3", "90000001"],
+        ["D1 (57-CSJBAD-2)", "2026-11-08", "J3", "90000002"],
+    ]
 
 
 def test_new_venues_only_returns_unknown_ones_once():
@@ -135,24 +158,29 @@ async def test_sync_rewrites_fixtures_and_players_and_appends_only_new_venues():
     client = FakeClient(
         get_responses=[
             FakeResponse(text=CLUB),
-            FakeResponse(text=TEAM),  # R2 team — same fixture page, fine for the test
-            FakeResponse(text=TEAM),
+            *team_pages(),  # R2 team — same fixture page, fine for the test
+            *team_pages(),
             FakeResponse(json_body={"properties": {"title": "Dettes adhérents 26/27"},
-                                    "sheets": [{"properties": {"title": t}} for t in ("Joueurs", "IC Rencontres", "IC Joueurs", "IC Lieux")]}),
+                                    "sheets": [{"properties": {"title": t}} for t in ("Joueurs", "IC Rencontres", "IC Joueurs", "IC Compositions", "IC Lieux")]}),
             FakeResponse(json_body={"values": [[v] for v in known_venues]}),
             ign(64.7),                        # Sarreguemines: A4
         ],
         post_responses=[
-            FakeResponse(), FakeResponse(),  # clear ×2 (interleaved with the PUTs)
+            FakeResponse(), FakeResponse(), FakeResponse(),  # clear ×3 (interleaved with the PUTs)
             route(89), route(88),             # Sarreguemines out + back
             FakeResponse(),                   # append
         ],
-        put_responses=[FakeResponse(), FakeResponse()],
+        put_responses=[FakeResponse(), FakeResponse(), FakeResponse()],
     )
     updater, _ = updater_with(client)
     result = await updater._sync_sheet(client)
 
     assert result["fixtures"] == 20 and result["players"] == 26
+    # 3 of the team's players on each of the 6 sheets, for both teams.
+    assert result["lineup_rows"] == 2 * PLAYED * 3
+    lineups_put = client.put_calls[2]
+    assert "IC Compositions" in unquote(lineups_put["url"])
+    assert lineups_put["json"]["values"][0] == ["Équipe", "Date", "Journée", "Licence"]
     assert result["venues_added"] == ["Gymnase Pierre de Coubertin, 57200 Sarreguemines"]
     assert client.get_calls[0]["url"] == CLUB_URL
     fixtures_put = client.put_calls[0]
@@ -168,14 +196,14 @@ async def test_sync_rewrites_fixtures_and_players_and_appends_only_new_venues():
     assert client.get_calls[-1]["params"]["start"] == "6.120000,49.060000"
     assert client.get_calls[-1]["params"]["end"] == "7.000000,49.100000"
     # Routes are computed from the club's gym, with the API key.
-    assert client.post_calls[2]["json"]["origin"]["address"].startswith("Salle Jean Dziedzic")
-    assert client.post_calls[2]["headers"]["X-Goog-Api-Key"] == "KEY"
+    assert client.post_calls[3]["json"]["origin"]["address"].startswith("Salle Jean Dziedzic")
+    assert client.post_calls[3]["headers"]["X-Goog-Api-Key"] == "KEY"
 
 
 @pytest.mark.asyncio
 async def test_sync_refuses_another_seasons_spreadsheet():
     client = FakeClient(get_responses=[
-        FakeResponse(text=CLUB), FakeResponse(text=TEAM), FakeResponse(text=TEAM),
+        FakeResponse(text=CLUB), *team_pages(), *team_pages(),
         FakeResponse(json_body={"properties": {"title": "Dettes adhérents 25/26"}, "sheets": []}),
     ])
     updater, _ = updater_with(client)
@@ -187,7 +215,7 @@ async def test_sync_refuses_another_seasons_spreadsheet():
 @pytest.mark.asyncio
 async def test_sync_leaves_the_sheet_alone_when_a_team_page_fails():
     client = FakeClient(get_responses=[
-        FakeResponse(text=CLUB), FakeResponse(status_code=500), FakeResponse(text=TEAM),
+        FakeResponse(text=CLUB), FakeResponse(status_code=500), *team_pages(),
     ])
     updater, _ = updater_with(client)
     result = await updater._sync_sheet(client)
@@ -199,17 +227,17 @@ async def test_sync_leaves_the_sheet_alone_when_a_team_page_fails():
 async def test_sync_creates_missing_tabs_and_writes_the_venue_header_first():
     client = FakeClient(
         get_responses=[
-            FakeResponse(text=CLUB), FakeResponse(text=TEAM), FakeResponse(text=TEAM),
+            FakeResponse(text=CLUB), *team_pages(), *team_pages(),
             FakeResponse(json_body={"properties": {"title": "Dettes adhérents 26/27"}, "sheets": []}),
         ] + [ign(0)] * 5,
-        # addSheet, clear, clear, then 5 venues × 2 routes, then append
-        post_responses=[FakeResponse(), FakeResponse(), FakeResponse()]
+        # addSheet, clear ×3, then 5 venues × 2 routes, then append
+        post_responses=[FakeResponse(), FakeResponse(), FakeResponse(), FakeResponse()]
         + [route(10)] * 10 + [FakeResponse()],
-        put_responses=[FakeResponse(), FakeResponse()],
+        put_responses=[FakeResponse(), FakeResponse(), FakeResponse()],
     )
     updater, _ = updater_with(client)
     result = await updater._sync_sheet(client)
-    assert [r["addSheet"]["properties"]["title"] for r in client.post_calls[0]["json"]["requests"]] == ["IC Rencontres", "IC Joueurs", "IC Lieux"]
+    assert [r["addSheet"]["properties"]["title"] for r in client.post_calls[0]["json"]["requests"]] == ["IC Rencontres", "IC Joueurs", "IC Compositions", "IC Lieux"]
     values = client.post_calls[-1]["json"]["values"]
     assert values[0] == VENUE_HEADERS
     assert len(values) == 1 + len(result["venues_added"]) == 6
@@ -223,14 +251,14 @@ async def test_an_unchecked_toll_is_left_blank_for_the_treasurer():
         "COSEC Sarrebourg, 57400 sarrebourg", "CUVRY-Salle multisports, CUVRY")]
     client = FakeClient(
         get_responses=[
-            FakeResponse(text=CLUB), FakeResponse(text=TEAM), FakeResponse(text=TEAM),
+            FakeResponse(text=CLUB), *team_pages(), *team_pages(),
             FakeResponse(json_body={"properties": {"title": "Dettes adhérents 26/27"},
-                                    "sheets": [{"properties": {"title": t}} for t in ("IC Rencontres", "IC Joueurs", "IC Lieux")]}),
+                                    "sheets": [{"properties": {"title": t}} for t in ("IC Rencontres", "IC Joueurs", "IC Compositions", "IC Lieux")]}),
             FakeResponse(json_body={"values": [[v] for v in known]}),
             FakeResponse(status_code=503),  # IGN down
         ],
-        post_responses=[FakeResponse(), FakeResponse(), route(89), route(88), FakeResponse()],
-        put_responses=[FakeResponse(), FakeResponse()],
+        post_responses=[FakeResponse(), FakeResponse(), FakeResponse(), route(89), route(88), FakeResponse()],
+        put_responses=[FakeResponse(), FakeResponse(), FakeResponse()],
     )
     updater, _ = updater_with(client)
     await updater._sync_sheet(client)

@@ -118,6 +118,12 @@ teams, players and fixtures to the augny-cashier spreadsheet (tabs
 - **Team label = division + code** (`Comité 57 D1 - Poule Unique (57-CSJBAD-2)`):
   the club has a `57-CSJBAD-1` in several divisions.
 - **Dates on icbad have no year**; `season_start_year` (Aug → Aug) supplies it.
+- **Lineups (`IC Compositions`)**: for every fixture already played (date ≤
+  today) the team page links its match sheet (`/rencontre/<id>`); every
+  `/joueur/<licence>` on it that is on the team's own roster is a player of
+  that day. The app only lets those players into a car. A failed sheet fails
+  the team, so the tabs keep last run's data. `Sexe` (F/H) comes from the
+  roster row's `fa-female` / `fa-male` icon.
 - **`IC Lieux` is append-only from here.** The treasurer may correct a row
   (`Km retenu A/R`, `Péage retenu A/R`); never rewrite it. A venue whose
   Routes call fails is not appended, so the next run retries it.
